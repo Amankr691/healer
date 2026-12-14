@@ -1,0 +1,162 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Helper: check if the caller is signed in.
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // Helper: fetch caller's user document.
+    function callerData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    // Helper: check if the caller is an Admin.
+    function isAdmin() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        callerData().role == 'admin';
+    }
+
+    // Helper: check if a doctor is allowed to read a patient's wellness reports.
+    // Requires patient consentShareReport == true AND an active doctor-patient link
+    // (created when an appointment is booked between them).
+    function canDoctorReadPatientReport(patientId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/users/$(patientId)) &&
+        get(/databases/$(database)/documents/users/$(patientId)).data.consentShareReport == true &&
+        exists(/databases/$(database)/documents/doctor_patient_links/$(request.auth.uid + '_' + patientId));
+    }
+
+    // USERS collection
+    match /users/{userId} {
+      // Users can read their own profile; Admins can read any;
+      // Doctors can read basic profile only when report sharing is consented & linked.
+      allow read: if isSignedIn() && (
+        request.auth.uid == userId ||
+        isAdmin() ||
+        canDoctorReadPatientReport(userId)
+      );
+
+      // Users can create their own profile during signup (cannot self-assign admin).
+      allow create: if isSignedIn() &&
+        request.auth.uid == userId &&
+        request.resource.data.uid == userId &&
+        request.resource.data.role in ['patient', 'doctor'];
+
+      // Users can update their own profile without changing their role or uid.
+      allow update: if isSignedIn() && (
+        (
+          request.auth.uid == userId &&
+          request.resource.data.role == resource.data.role &&
+          request.resource.data.uid == resource.data.uid
+        ) ||
+        isAdmin()
+      );
+
+      allow delete: if false;
+    }
+
+    // DOCTORS collection
+    match /doctors/{doctorId} {
+      // Approved doctors are visible to any signed-in user;
+      // a doctor can always read their own profile; Admin can read all.
+      allow read: if isSignedIn() && (
+        request.auth.uid == doctorId ||
+        isAdmin() ||
+        resource.data.verificationStatus == 'approved'
+      );
+
+      // A doctor creates their own profile starting as 'pending'.
+      allow create: if isSignedIn() &&
+        request.auth.uid == doctorId &&
+        request.resource.data.uid == doctorId &&
+        request.resource.data.verificationStatus == 'pending';
+
+      // A doctor can update their own profile details, but ONLY Admin can change verificationStatus.
+      allow update: if isSignedIn() && (
+        isAdmin() ||
+        (
+          request.auth.uid == doctorId &&
+          request.resource.data.uid == resource.data.uid &&
+          request.resource.data.verificationStatus == resource.data.verificationStatus
+        )
+      );
+
+      allow delete: if false;
+    }
+
+    // ASSESSMENTS, MOOD LOGS, GAME RESULTS (Patient wellness data)
+    match /assessments/{docId} {
+      allow read: if isSignedIn() && (
+        resource.data.userId == request.auth.uid ||
+        canDoctorReadPatientReport(resource.data.userId)
+      );
+      allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid;
+      allow update, delete: if isSignedIn() && resource.data.userId == request.auth.uid;
+    }
+
+    match /mood_logs/{docId} {
+      allow read: if isSignedIn() && (
+        resource.data.userId == request.auth.uid ||
+        canDoctorReadPatientReport(resource.data.userId)
+      );
+      allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid;
+      allow update, delete: if isSignedIn() && resource.data.userId == request.auth.uid;
+    }
+
+    match /game_results/{docId} {
+      allow read: if isSignedIn() && (
+        resource.data.userId == request.auth.uid ||
+        canDoctorReadPatientReport(resource.data.userId)
+      );
+      allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid;
+      allow update, delete: if isSignedIn() && resource.data.userId == request.auth.uid;
+    }
+
+    // APPOINTMENTS
+    match /appointments/{appointmentId} {
+      allow read: if isSignedIn() && (
+        resource.data.patientId == request.auth.uid ||
+        resource.data.doctorId == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isSignedIn() && request.resource.data.patientId == request.auth.uid;
+      allow update: if isSignedIn() && (
+        resource.data.patientId == request.auth.uid ||
+        resource.data.doctorId == request.auth.uid ||
+        isAdmin()
+      );
+      allow delete: if false;
+    }
+
+    // DOCTOR-PATIENT ACCESS LINKS (written during appointment booking in Phase 4)
+    match /doctor_patient_links/{linkId} {
+      allow read: if isSignedIn() && (
+        resource.data.patientId == request.auth.uid ||
+        resource.data.doctorId == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isSignedIn() && request.resource.data.patientId == request.auth.uid;
+      allow update, delete: if isAdmin();
+    }
+
+    // PAYMENTS (20% commission, 80% doctor share)
+    match /payments/{paymentId} {
+      allow read: if isSignedIn() && (
+        resource.data.patientId == request.auth.uid ||
+        resource.data.doctorId == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isSignedIn() && request.resource.data.patientId == request.auth.uid;
+      allow update, delete: if isAdmin();
+    }
+
+    // REVIEWS
+    match /reviews/{reviewId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && request.resource.data.patientId == request.auth.uid;
+      allow update, delete: if false;
+    }
+  }
+}

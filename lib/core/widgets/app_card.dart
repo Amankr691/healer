@@ -1,0 +1,26 @@
+import 'package:material_ui/material_ui.dart';
+
+/// Reusable rounded card container matching Healer's Material 3 theme.
+class AppCard extends StatelessWidget {
+  const AppCard({
+    super.key,
+    required this.child,
+    this.padding = const EdgeInsets.all(16),
+    this.color,
+  });
+
+  final Widget child;
+  final EdgeInsetsGeometry padding;
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      color: color,
+      child: Padding(
+        padding: padding,
+        child: child,
+      ),
+    );
+  }
+}
